@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Etherezic Chat</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    font-family: system-ui, -apple-system, sans-serif;
+    max-width: 800px;
+    margin: 0 auto;
+    padding: 1rem;
+    background: #0f0f12;
+    color: #e0e0e0;
+  }
+  h1, h2 { margin: 0.5rem 0; }
+  section {
+    background: #1a1a20;
+    border: 1px solid #2a2a35;
+    border-radius: 8px;
+    padding: 1rem;
+    margin-bottom: 1rem;
+  }
+  input, textarea, button {
+    font: inherit;
+    padding: 0.5rem;
+    border-radius: 6px;
+    border: 1px solid #333;
+    background: #111;
+    color: #e0e0e0;
+    margin: 0.25rem 0;
+  }
+  input, textarea { width: 100%; }
+  button { cursor: pointer; background: #3a3a5a; border-color: #4a4a6a; }
+  button:hover { background: #4a4a6a; }
+  .row { display: flex; gap: 0.5rem; flex-wrap: wrap; }
+  .row > * { flex: 1; min-width: 140px; }
+  .msg {
+    padding: 0.4rem 0.6rem;
+    border-bottom: 1px solid #222;
+    font-size: 0.95rem;
+  }
+  .msg .meta { color: #888; font-size: 0.8rem; }
+  .msg .author { color: #8ab4f8; font-weight: 600; }
+  #chat-log, #comments-log, #notif-log {
+    max-height: 260px;
+    overflow-y: auto;
+    background: #0a0a0e;
+    border-radius: 6px;
+    padding: 0.5rem;
+    margin-bottom: 0.5rem;
+  }
+  .hidden { display: none !important; }
+  .status { font-size: 0.85rem; color: #888; margin-top: 0.25rem; }
+  .error { color: #f88; }
+  .ok { color: #8f8; }
+</style>
+</head>
+<body>
+
+<h1>Etherezic Chat</h1>
+<div id="whoami" class="status">Проверка сессии...</div>
+
+<!-- РЕГИСТРАЦИЯ -->
+<section id="register-section">
+  <h2>Регистрация</h2>
+  <input id="reg-username" placeholder="юзернейм" autocomplete="username">
+  <input id="reg-password" type="password" placeholder="пароль" autocomplete="new-password">
+  <input id="reg-password2" type="password" placeholder="повторите пароль" autocomplete="new-password">
+  <input id="reg-email" placeholder="e-mail (опционально)">
+  <input id="reg-website" placeholder="сайт (опционально)">
+  <button onclick="register()">Зарегистрироваться</button>
+  <div id="reg-status" class="status"></div>
+</section>
+
+<!-- ВХОД -->
+<section id="login-section">
+  <h2>Вход</h2>
+  <input id="log-username" placeholder="юзернейм" autocomplete="username">
+  <input id="log-password" type="password" placeholder="пароль" autocomplete="current-password">
+  <button onclick="login()">Войти</button>
+  <div id="log-status" class="status"></div>
+</section>
+
+<!-- ПРОФИЛЬ -->
+<section id="profile-section" class="hidden">
+  <h2>Профиль</h2>
+  <div id="profile-info" class="status"></div>
+  <input id="prof-email" placeholder="e-mail">
+  <input id="prof-website" placeholder="сайт">
+  <button onclick="saveProfile()">Сохранить профиль</button>
+  <button onclick="logout()" style="background:#5a3a3a;border-color:#6a4a4a;">Выйти</button>
+  <div id="prof-status" class="status"></div>
+</section>
+
+<!-- ЧАТ -->
+<section id="chat-section" class="hidden">
+  <h2>Чат</h2>
+  <div id="chat-log"></div>
+  <div class="row">
+    <input id="chat-input" placeholder="сообщение..." style="flex:4;">
+    <button onclick="sendChat()" style="flex:1;">Отправить</button>
+  </div>
+  <div id="chat-status" class="status"></div>
+</section>
+
+<!-- КОММЕНТАРИИ -->
+<section id="comments-section">
+  <h2>Комментарии</h2>
+  <div id="comments-log"></div>
+  <div class="row">
+    <input id="comment-input" placeholder="ваш комментарий..." style="flex:4;">
+    <button onclick="sendComment()" style="flex:1;">Отправить</button>
+  </div>
+  <div id="comment-status" class="status"></div>
+</section>
+
+<!-- УВЕДОМЛЕНИЯ -->
+<section id="notif-section">
+  <h2>Уведомления</h2>
+  <div id="notif-log"></div>
+  <div class="row">
+    <input id="notif-input" placeholder="текст уведомления..." style="flex:4;">
+    <button onclick="sendNotif()" style="flex:1;">Разослать</button>
+  </div>
+</section>
+
+<!-- Socket.IO: грузим с сервера напрямую (прокси Live Server не трогает WebSocket) -->
+<script src="http://127.0.0.1:3000/socket.io/socket.io.js"></script>
+<script>
+// ==== НАСТРОЙКИ ====
+// fetch идёт на относительные пути, их проксирует Live Server (.vscode/settings.json).
+// Socket.IO подключается напрямую к серверу.
+const SOCKET_URL = "http://127.0.0.1:3000";
+
+// ==== УТИЛИТЫ ====
+async function api(path, options = {}) {
+  const res = await fetch(path, {
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    ...options,
+  });
+  const text = await res.text();
+  let data;
+  try { data = JSON.parse(text); } catch { data = text; }
+  if (!res.ok) throw new Error(data.error || res.status);
+  return data;
+}
+
+function el(id) { return document.getElementById(id); }
+function fmtTime(iso) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  return isNaN(d) ? iso : d.toLocaleString("ru-RU");
+}
+function escapeHtml(s) {
+  return String(s ?? "").replace(/[&<>"']/g, m => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  }[m]));
+}
+function addMsg(containerId, { username, text, created_at }) {
+  const div = document.createElement("div");
+  div.className = "msg";
+  div.innerHTML = `<span class="author">${escapeHtml(username)}</span>
+    <span class="meta"> · ${fmtTime(created_at)}</span><br>${escapeHtml(text)}`;
+  const c = el(containerId);
+  c.appendChild(div);
+  c.scrollTop = c.scrollHeight;
+}
+function setStatus(id, text, ok = false) {
+  const e = el(id);
+  e.textContent = text;
+  e.className = "status " + (ok ? "ok" : "error");
+}
+function clearStatus(id) { const e = el(id); e.textContent = ""; e.className = "status"; }
+
+// ==== СОСТОЯНИЕ ====
+let socket = null;
+let currentUser = null;
+
+// ==== ИНИЦИАЛИЗАЦИЯ ====
+async function init() {
+  try {
+    const me = await api("/api/me");
+    if (me.user) {
+      currentUser = me.user;
+      onLoggedIn();
+    } else {
+      el("whoami").textContent = "Не вошли. Зарегистрируйтесь или войдите.";
+    }
+  } catch (e) {
+    el("whoami").textContent = "Сервер недоступен: " + e.message;
+  }
+
+  loadComments();
+
+  socket = io(SOCKET_URL, { withCredentials: true });
+  socket.on("connect", () => {
+    el("chat-status").textContent = "Сокет подключён";
+    el("chat-status").className = "status ok";
+  });
+  socket.on("disconnect", () => {
+    el("chat-status").textContent = "Сокет отключён";
+    el("chat-status").className = "status error";
+  });
+  socket.on("chat_message", (m) => addMsg("chat-log", m));
+  socket.on("new_comment", (c) => addMsg("comments-log", c));
+  socket.on("notification", (n) => {
+    addMsg("notif-log", {
+      username: "SYSTEM",
+      text: n.text || JSON.stringify(n),
+      created_at: new Date().toISOString()
+    });
+  });
+
+  try {
+    const msgs = await api("/api/messages");
+    msgs.forEach(m => addMsg("chat-log", m));
+  } catch (e) { /* игнор */ }
+}
+
+function onLoggedIn() {
+  el("whoami").textContent = "Вы вошли как " + currentUser.username;
+  el("whoami").className = "status ok";
+  el("register-section").classList.add("hidden");
+  el("login-section").classList.add("hidden");
+  el("profile-section").classList.remove("hidden");
+  el("chat-section").classList.remove("hidden");
+  loadProfile();
+}
+
+function onLoggedOut() {
+  currentUser = null;
+  el("whoami").textContent = "Вы вышли.";
+  el("whoami").className = "status";
+  el("register-section").classList.remove("hidden");
+  el("login-section").classList.remove("hidden");
+  el("profile-section").classList.add("hidden");
+  el("chat-section").classList.add("hidden");
+}
+
+// ==== РЕГИСТРАЦИЯ ====
+async function register() {
+  clearStatus("reg-status");
+  const username = el("reg-username").value.trim();
+  const password = el("reg-password").value;
+  const password2 = el("reg-password2").value;
+  const email = el("reg-email").value.trim();
+  const website = el("reg-website").value.trim();
+  if (!username || !password) return setStatus("reg-status", "Заполните юзернейм и пароль");
+  if (password !== password2) return setStatus("reg-status", "Пароли не совпадают");
+  try {
+    await api("/api/register", {
+      method: "POST",
+      body: JSON.stringify({ username, password, password2, email, website }),
+    });
+    setStatus("reg-status", "Готово! Теперь войдите.", true);
+  } catch (e) {
+    setStatus("reg-status", "Ошибка: " + e.message);
+  }
+}
+
+// ==== ВХОД ====
+async function login() {
+  clearStatus("log-status");
+  const username = el("log-username").value.trim();
+  const password = el("log-password").value;
+  if (!username || !password) return setStatus("log-status", "Заполните поля");
+  try {
+    const data = await api("/api/login", {
+      method: "POST",
+      body: JSON.stringify({ username, password }),
+    });
+    currentUser = { username: data.username };
+    setStatus("log-status", "Вход выполнен.", true);
+    onLoggedIn();
+  } catch (e) {
+    setStatus("log-status", "Ошибка: " + e.message);
+  }
+}
+
+// ==== ВЫХОД ====
+async function logout() {
+  try {
+    await api("/api/logout", { method: "POST" });
+    onLoggedOut();
+  } catch (e) {
+    setStatus("prof-status", "Ошибка выхода: " + e.message);
+  }
+}
+
+// ==== ПРОФИЛЬ ====
+async function loadProfile() {
+  if (!currentUser) return;
+  try {
+    const p = await api("/api/profile/" + encodeURIComponent(currentUser.username));
+    el("prof-email").value = p.email || "";
+    el("prof-website").value = p.website || "";
+    el("profile-info").textContent = `Юзернейм: ${p.username}` +
+      (p.email ? ` · e-mail: ${p.email}` : "") +
+      (p.website ? ` · сайт: ${p.website}` : "");
+  } catch (e) {
+    el("profile-info").textContent = "Профиль не загружен: " + e.message;
+  }
+}
+
+async function saveProfile() {
+  clearStatus("prof-status");
+  try {
+    await api("/api/profile", {
+      method: "POST",
+      body: JSON.stringify({
+        email: el("prof-email").value.trim(),
+        website: el("prof-website").value.trim(),
+      }),
+    });
+    setStatus("prof-status", "Профиль сохранён.", true);
+    loadProfile();
+  } catch (e) {
+    setStatus("prof-status", "Ошибка: " + e.message);
+  }
+}
+
+// ==== ЧАТ ====
+function sendChat() {
+  const input = el("chat-input");
+  const text = input.value.trim();
+  if (!text) return;
+  if (!currentUser) return setStatus("chat-status", "Сначала войдите");
+  socket.emit("chat_message", { username: currentUser.username, text });
+  input.value = "";
+}
+
+// ==== КОММЕНТАРИИ ====
+async function loadComments() {
+  try {
+    const cs = await api("/api/comments");
+    el("comments-log").innerHTML = "";
+    cs.forEach(c => addMsg("comments-log", c));
+  } catch (e) { /* игнор */ }
+}
+
+async function sendComment() {
+  clearStatus("comment-status");
+  const input = el("comment-input");
+  const text = input.value.trim();
+  if (!text) return;
+  if (!currentUser) return setStatus("comment-status", "Сначала войдите");
+  try {
+    await api("/api/comments", { method: "POST", body: JSON.stringify({ text }) });
+    input.value = "";
+  } catch (e) {
+    setStatus("comment-status", "Ошибка: " + e.message);
+  }
+}
+
+// ==== УВЕДОМЛЕНИЯ ====
+function sendNotif() {
+  const input = el("notif-input");
+  const text = input.value.trim();
+  if (!text || !socket) return;
+  socket.emit("notify", { text });
+  input.value = "";
+}
+
+// ==== СТАРТ ====
+init();
+</script>
+</body>
+</html>
